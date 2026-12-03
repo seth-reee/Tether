@@ -10,8 +10,8 @@ int main(int argc, char **argv) {
   app.setApplicationName("Tether");
   app.setApplicationVersion(TETHER_VERSION);
   app.setDesktopFileName("tether");
-  app.setWindowIcon(QIcon(":/tether.png"));
   ThemeManager theme(&app);
+  app.setWindowIcon(themedIcon(":/tether.png", 64));
   try {
     ConfigStore store;
     MainWindow window(store.load(), store);

@@ -27,6 +27,11 @@ target_link_libraries(tether_core PUBLIC Qt6::Core Qt6::Network Qt6::Widgets)
 target_include_directories(tether_core PUBLIC cpp)
 target_compile_definitions(tether_core PUBLIC TETHER_VERSION="${PROJECT_VERSION}")
 qt_add_resources(tether_core "tether_license" PREFIX "/" FILES LICENSE)
+set_source_files_properties(resources/tether.png PROPERTIES QT_RESOURCE_ALIAS tether.png)
+qt_add_resources(tether_core "tether_resources"
+    PREFIX "/"
+    FILES resources/tether.png
+)
 
 add_executable(tether
     cpp/main.cpp
@@ -34,11 +39,6 @@ add_executable(tether
     cpp/mainwindow.h
     cpp/settingsdialog.cpp
     cpp/settingsdialog.h)
-set_source_files_properties(resources/tether.png PROPERTIES QT_RESOURCE_ALIAS tether.png)
-qt_add_resources(tether "tether_resources"
-    PREFIX "/"
-    FILES resources/tether.png
-)
 target_link_libraries(tether PRIVATE tether_core Qt6::Concurrent)
 
 foreach(helper IN ITEMS tether-apply-helper tether-control-helper)

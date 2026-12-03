@@ -1,6 +1,8 @@
 #include "settingsdialog.h"
 #include "backends.h"
 #include "plainmessagebox.h"
+#include "theme.h"
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -45,8 +47,14 @@ void showTetherAbout(QWidget *parent) {
   layout->setSpacing(10);
 
   auto *icon = new QLabel;
-  icon->setPixmap(QPixmap(":/tether.png").scaled(
-      72, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+  icon->setObjectName("tetherAboutIcon");
+  auto refreshIcon = [icon, popup] {
+    icon->setPixmap(
+        themedPixmap(":/tether.png", 72, popup->devicePixelRatioF()));
+  };
+  refreshIcon();
+  if (auto *theme = qApp->findChild<ThemeManager *>())
+    QObject::connect(theme, &ThemeManager::changed, popup, refreshIcon);
   layout->addWidget(icon);
   auto *heading = new QLabel("Tether " TETHER_VERSION);
   QFont font = heading->font();

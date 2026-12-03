@@ -3,13 +3,15 @@
 #include "mountidentity.h"
 #include "plainmessagebox.h"
 #include "settingsdialog.h"
+#include "theme.h"
+#include <QApplication>
 #include <QCheckBox>
+#include <QEvent>
 #include <QFile>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QPixmap>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTimer>
@@ -24,14 +26,13 @@ MainWindow::MainWindow(AppConfig c, ConfigStore s)
   l->setContentsMargins(20, 20, 20, 12);
   l->setSpacing(12);
   auto *titleRow = new QHBoxLayout;
-  auto *titleIcon = new QLabel;
-  titleIcon->setPixmap(QPixmap(":/tether.png").scaled(
-      42, 42, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+  m_titleIcon = new QLabel;
+  m_titleIcon->setObjectName("tetherTitleIcon");
   auto *title = new QLabel("Tether");
   QFont titleFont = title->font();
   titleFont.setBold(true);
   title->setFont(titleFont);
-  titleRow->addWidget(titleIcon);
+  titleRow->addWidget(m_titleIcon);
   titleRow->addWidget(title);
   titleRow->addStretch();
   auto *about = new QPushButton("About");
@@ -74,6 +75,9 @@ MainWindow::MainWindow(AppConfig c, ConfigStore s)
   add("Settings", [this] { settings(); });
   l->addLayout(a);
   setCentralWidget(w);
+  updateThemeIcons();
+  if (auto *theme = qApp->findChild<ThemeManager *>())
+    connect(theme, &ThemeManager::changed, this, &MainWindow::updateThemeIcons);
   connect(&m_helper, &HelperClient::finished, this,
           [this](const QString &) { refresh(); });
   connect(&m_helper, &HelperClient::failed, this, [this](const QString &e) {
@@ -84,6 +88,22 @@ MainWindow::MainWindow(AppConfig c, ConfigStore s)
   auto *timer = new QTimer(this);
   connect(timer, &QTimer::timeout, this, &MainWindow::refresh);
   timer->start(3000);
+}
+void MainWindow::updateThemeIcons() {
+  const qreal dpr = devicePixelRatioF();
+  if (m_titleIcon)
+    m_titleIcon->setPixmap(themedPixmap(":/tether.png", 42, dpr));
+  const QIcon icon = themedIcon(":/tether.png", 64, dpr);
+  if (!icon.isNull())
+    setWindowIcon(icon);
+}
+void MainWindow::changeEvent(QEvent *event) {
+  QMainWindow::changeEvent(event);
+  if (event && (event->type() == QEvent::ApplicationPaletteChange ||
+                event->type() == QEvent::PaletteChange ||
+                event->type() == QEvent::DevicePixelRatioChange)) {
+    updateThemeIcons();
+  }
 }
 void MainWindow::refresh() {
   m_welcome->setVisible(m_config.shares.isEmpty());

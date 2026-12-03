@@ -6,19 +6,62 @@
 #include "mountidentity.h"
 #include "settingsdialog.h"
 #include "systemdclient.h"
+#include "theme.h"
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
-#include <QLabel>
-#include <QPushButton>
-#include <QMessageBox>
-#include <QLineEdit>
 #include <QFormLayout>
+#include <QImage>
+#include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
+#include <QPalette>
+#include <QPushButton>
+#include <QScopeGuard>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
 #include <QtTest>
+#include <cmath>
+
+static qreal wcagContrast(const QColor &a, const QColor &b) {
+  auto lum = [](const QColor &color) {
+    auto ch = [](qreal v) {
+      return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * ch(color.redF()) + 0.7152 * ch(color.greenF()) +
+           0.0722 * ch(color.blueF());
+  };
+  const qreal l1 = lum(a), l2 = lum(b);
+  return (qMax(l1, l2) + 0.05) / (qMin(l1, l2) + 0.05);
+}
+
+static QColor averageOpaqueColor(const QPixmap &pixmap) {
+  const QImage img = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+  qint64 r = 0, g = 0, b = 0, count = 0;
+  for (int y = 0; y < img.height(); ++y) {
+    for (int x = 0; x < img.width(); ++x) {
+      const QColor px = img.pixelColor(x, y);
+      if (px.alpha() > 200) {
+        r += px.red();
+        g += px.green();
+        b += px.blue();
+        ++count;
+      }
+    }
+  }
+  return count > 0 ? QColor(int(r / count), int(g / count), int(b / count))
+                   : QColor();
+}
+
+static void writeFile(const QString &path, const QByteArray &content) {
+  QFile f(path);
+  QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  QCOMPARE(f.write(content), content.size());
+  f.close();
+}
 
 class Tests : public QObject {
   Q_OBJECT
@@ -329,6 +372,159 @@ private slots:
     auto r = fromJson(toJson(c));
     QCOMPARE(r.shares.size(), 1);
     QCOMPARE(r.servers[0].fallbackIp, QString("192.0.2.10"));
+  }
+  void win2kThemeAndLiveIconTinting() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString colorsFile = dir.filePath("colors.toml");
+    writeFile(colorsFile,
+              "mode = \"light\"\n"
+              "accent = \"#0a246a\"\n"
+              "selection = \"#0a246a\"\n"
+              "selection_background = \"#0a246a\"\n"
+              "selection_foreground = \"#ffffff\"\n"
+              "muted = \"#808080\"\n"
+              "background = \"#ffffff\"\n"
+              "dark_background = \"#d4d0c8\"\n"
+              "darker_background = \"#808080\"\n"
+              "lighter_background = \"#d4d0c8\"\n"
+              "foreground = \"#000000\"\n"
+              "dark_foreground = \"#808080\"\n"
+              "light_foreground = \"#404040\"\n");
+    qputenv("TETHER_THEME_DIR", dir.path().toUtf8());
+    auto cleanup = qScopeGuard([] { qunsetenv("TETHER_THEME_DIR"); });
+
+    ThemeManager theme(qApp);
+    QCOMPARE(theme.colorsPath(), colorsFile);
+
+    const QPalette p = qApp->palette();
+    QCOMPARE(p.color(QPalette::Base), QColor("#ffffff"));
+    QCOMPARE(p.color(QPalette::Window), QColor("#d4d0c8"));
+    QCOMPARE(p.color(QPalette::Button), QColor("#d4d0c8"));
+    QCOMPARE(p.color(QPalette::WindowText), QColor("#000000"));
+    QCOMPARE(p.color(QPalette::Text), QColor("#000000"));
+    QCOMPARE(p.color(QPalette::Highlight), QColor("#0a246a"));
+    QCOMPARE(p.color(QPalette::HighlightedText), QColor("#ffffff"));
+    QCOMPARE(p.color(QPalette::BrightText), QColor("#ffffff"));
+    QCOMPARE(p.color(QPalette::ToolTipBase), QColor("#ffffff"));
+    QCOMPARE(p.color(QPalette::ToolTipText), QColor("#000000"));
+    QCOMPARE(p.color(QPalette::Mid), QColor("#808080"));
+    QCOMPARE(p.color(QPalette::Disabled, QPalette::WindowText), QColor("#808080"));
+    QCOMPARE(p.color(QPalette::Disabled, QPalette::ButtonText), QColor("#808080"));
+    QCOMPARE(p.color(QPalette::PlaceholderText), QColor("#808080"));
+
+    MainWindow window(sampleConfig(), ConfigStore("/unused/test-config"));
+    auto *titleIcon = window.findChild<QLabel *>("tetherTitleIcon");
+    QVERIFY(titleIcon);
+    const QPixmap pm = titleIcon->pixmap(Qt::ReturnByValue);
+    QVERIFY(!pm.isNull());
+    const QColor avgWin2k = averageOpaqueColor(pm);
+    QVERIFY(avgWin2k.isValid());
+    QVERIFY2(avgWin2k.lightness() < 30,
+             qPrintable("Expected dark-tinted icon, got " + avgWin2k.name()));
+
+    showTetherAbout(&window);
+    auto *about = window.findChild<QDialog *>("aboutDialog");
+    QVERIFY(about);
+    auto *aboutIcon = about->findChild<QLabel *>("tetherAboutIcon");
+    QVERIFY(aboutIcon);
+    const QColor avgAbout =
+        averageOpaqueColor(aboutIcon->pixmap(Qt::ReturnByValue));
+    QVERIFY(avgAbout.isValid());
+    QVERIFY(avgAbout.lightness() < 30);
+    about->accept();
+
+    // Switch live to a dark theme and confirm header icon re-tints light.
+    QSignalSpy changedSpy(&theme, &ThemeManager::changed);
+    writeFile(colorsFile,
+              "mode = \"dark\"\n"
+              "accent = \"#e68e0d\"\n"
+              "selection = \"#2a2a2a\"\n"
+              "muted = \"#333333\"\n"
+              "background = \"#121212\"\n"
+              "dark_background = \"#0d0d0d\"\n"
+              "lighter_background = \"#1e1e1e\"\n"
+              "foreground = \"#bebebe\"\n"
+              "dark_foreground = \"#555555\"\n");
+    theme.apply();
+    QVERIFY(changedSpy.count() >= 1);
+    QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#0d0d0d"));
+    QCOMPARE(qApp->palette().color(QPalette::Base), QColor("#121212"));
+    QCOMPARE(qApp->palette().color(QPalette::Button), QColor("#1e1e1e"));
+    const QColor avgDark =
+        averageOpaqueColor(titleIcon->pixmap(Qt::ReturnByValue));
+    QVERIFY(avgDark.isValid());
+    QVERIFY2(avgDark.lightness() > 150,
+             qPrintable("Expected light-tinted icon on dark theme, got " +
+                        avgDark.name()));
+  }
+  void whiteThemeContrast() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString colorsFile = dir.filePath("colors.toml");
+    writeFile(colorsFile,
+              "mode = \"light\"\n"
+              "accent = \"#6e6e6e\"\n"
+              "selection = \"#c0c0c0\"\n"
+              "muted = \"#808080\"\n"
+              "background = \"#ffffff\"\n"
+              "dark_background = \"#f5f5f5\"\n"
+              "darker_background = \"#e8e8e8\"\n"
+              "lighter_background = \"#c0c0c0\"\n"
+              "foreground = \"#000000\"\n"
+              "dark_foreground = \"#c0c0c0\"\n"
+              "light_foreground = \"#000000\"\n");
+    ThemeManager theme(qApp, colorsFile);
+    const QPalette p = qApp->palette();
+    QCOMPARE(p.color(QPalette::Base), QColor("#ffffff"));
+    QCOMPARE(p.color(QPalette::Window), QColor("#f5f5f5"));
+    QCOMPARE(p.color(QPalette::Button), QColor("#f5f5f5"));
+    QCOMPARE(p.color(QPalette::Highlight), QColor("#c0c0c0"));
+    QCOMPARE(p.color(QPalette::HighlightedText), QColor("#000000"));
+    QVERIFY(wcagContrast(p.color(QPalette::Highlight), p.color(QPalette::Base)) >=
+            1.35);
+    QVERIFY(wcagContrast(p.color(QPalette::HighlightedText),
+                         p.color(QPalette::Highlight)) >= 4.5);
+    const QColor disabledText =
+        p.color(QPalette::Disabled, QPalette::ButtonText);
+    QVERIFY(disabledText != QColor("#c0c0c0"));
+    QCOMPARE(disabledText, QColor("#808080"));
+    QVERIFY(wcagContrast(disabledText, p.color(QPalette::Button)) >= 2.4);
+    QVERIFY(wcagContrast(disabledText, p.color(QPalette::Window)) >= 2.4);
+    const QColor placeholder = p.color(QPalette::PlaceholderText);
+    QCOMPARE(placeholder, QColor("#808080"));
+    QVERIFY(wcagContrast(placeholder, p.color(QPalette::Base)) >= 2.5);
+    const QString qss = qApp->styleSheet();
+    QVERIFY(qss.contains("QHeaderView::section"));
+    QVERIFY(qss.contains("QTableWidget::item:selected"));
+    QVERIFY(qss.contains("QListWidget::item:selected"));
+    QVERIFY(qss.contains("QMenu::item:selected"));
+    QVERIFY(qss.contains("QToolTip"));
+  }
+  void minimalLightThemeFallbacks() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString colorsFile = dir.filePath("colors.toml");
+    // Exercise single-quoted, bare hex, and trailing comments with omitted keys.
+    writeFile(colorsFile,
+              "background = '#ffffff' # light background\n"
+              "foreground = #111111 # dark text\n");
+    ThemeManager theme(qApp, colorsFile);
+    const QPalette p = qApp->palette();
+    QCOMPARE(p.color(QPalette::Base), QColor("#ffffff"));
+    QCOMPARE(p.color(QPalette::WindowText), QColor("#111111"));
+    QVERIFY(p.color(QPalette::Window).lightnessF() > 0.85);
+    QCOMPARE(p.color(QPalette::Button), p.color(QPalette::Window));
+    QVERIFY(wcagContrast(p.color(QPalette::Mid), p.color(QPalette::Window)) >=
+            1.4);
+    QVERIFY(wcagContrast(p.color(QPalette::Highlight), p.color(QPalette::Base)) >=
+            1.35);
+    QVERIFY(wcagContrast(p.color(QPalette::HighlightedText),
+                         p.color(QPalette::Highlight)) >= 4.5);
+    QVERIFY(wcagContrast(p.color(QPalette::Disabled, QPalette::ButtonText),
+                         p.color(QPalette::Button)) >= 2.4);
+    QVERIFY(wcagContrast(p.color(QPalette::PlaceholderText),
+                         p.color(QPalette::Base)) >= 2.2);
   }
 };
 QTEST_MAIN(Tests)
